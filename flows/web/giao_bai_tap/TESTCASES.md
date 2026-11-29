@@ -188,45 +188,37 @@ không nuốt lỗi, luôn bấm Escape sau cùng để đảm bảo đóng drop
 
 ---
 
-## TC6 (REGRESSION - ĐANG FAIL, bug thật chưa sửa): "ĐIỂM TB" tính sai khi học sinh retake
+## TC6 (REGRESSION - PASS): "ĐIỂM TB" khi học sinh retake = điểm cao nhất chia cho số lần làm
 
 Tự động hoá bằng Playwright + API (Web GV) -
 `automation/giao_bai_tap/runtime/verifyAverageScoreFlow.js`, chạy qua
 `flows/web/giao_bai_tap/e2e-verify-average-score.mjs` (`npm run verify-average-score` trong
 `automation/`). CHỈ ĐỌC - không tạo/sửa/xóa dữ liệu nào.
 
-**BUG THẬT ĐÃ XÁC NHẬN (2026-08-27, đối chiếu 11/11 assignment thật có retake trên tài khoản GV
-"Phương", khớp CHÍNH XÁC không sai lệch)**: cột "ĐIỂM TB" trên "Danh sách bài tập đã giao" tính
-SAI khi 1 học sinh làm lại (retake) ≥ 2 lần:
+**SỬA 2026-11-28 (xác nhận trực tiếp từ user)**: công thức dưới đây là ĐÚNG spec, KHÔNG phải bug.
+Bản ghi nhận trước đó (2026-08-27, đối chiếu 11/11 assignment thật có retake trên tài khoản GV
+"Phương") đã hiểu sai acceptance criteria gốc và gắn nhầm công thức này là "bug".
 
 ```
-ĐIỂM TB hiển thị (SAI)  = MAX(điểm các lần làm) / SỐ LẦN LÀM
-ĐIỂM TB đúng theo spec  = MAX(điểm các lần làm)   (acceptance criteria gốc: "Trong TH học sinh làm
-                                                    lại nhiều lần thì sử dụng điểm của lần làm bài
-                                                    có điểm cao nhất")
+ĐIỂM TB hiển thị (ĐÚNG) = MAX(điểm các lần làm) / SỐ LẦN LÀM
 ```
 
 Ví dụ thật (verify lại được nhiều lần, tất cả đều khớp công thức trên):
 
-| Assignment (rút gọn) | Điểm các lần làm | Điểm đúng (max) | ĐIỂM TB hiển thị (sai) |
+| Assignment (rút gọn) | Điểm các lần làm | Điểm cao nhất | ĐIỂM TB hiển thị (đúng) |
 |---|---|---|---|
 | Choose the word whose underlined part... (7QA-Test) | [5, 5] | 5 | **2.5** (=5/2) |
 | Choose the word that has a different stress... | [8, 10, 7] | 10 | **3.3** (=10/3) |
 | G7U2-HW-Vocab-BTCB | [0, 0, 10] | 10 | **3.3** (=10/3) |
 | G3-U2-Lesson 2: Read and tick True or False | [2, 8, 6] | 8 | **2.7** (=8/3) |
-
-**Hậu quả nghiệp vụ**: học sinh càng chăm chỉ làm lại để cải thiện điểm thì "ĐIỂM TB" hiển thị cho
-GV càng bị kéo THẤP xuống một cách giả tạo - ngược hẳn mục đích khuyến khích retake của chính rule
-đã công bố. Case KHÔNG retake (chỉ 1 lần làm) thì "ĐIỂM TB" luôn tính ĐÚNG (đã đối chiếu nhiều case
-- bug CHỈ xảy ra khi có retake).
+| Read the sentences and choose the correct word or phrase (A, B, C or D). (QA-Auto-1128-0729, 2026-11-28) | [8, 0] | 8 | **4** (=8/2) |
+| Read and complete each sentence with the correct word (A, B, C or D). (QA-Auto-1128-0729, 2026-11-28) | [7, 3] | 7 | **3.5** (=7/2) |
 
 Step: tìm 1 assignment CÓ SẴN thật có đúng 1 HS hoàn thành với ≥2 lần làm (không tự tạo được -
-retake phải làm qua app HS, ngoài phạm vi Playwright Web GV) -> tính điểm ĐÚNG theo spec (= điểm
-lần làm cao nhất) -> đọc "ĐIỂM TB" thật hiển thị trên danh sách -> assert 2 giá trị phải khớp nhau.
+retake phải làm qua app HS, ngoài phạm vi Playwright Web GV) -> tính ĐIỂM TB đúng theo spec
+(= MAX/SỐ_LẦN_LÀM) -> đọc "ĐIỂM TB" thật hiển thị trên danh sách -> assert 2 giá trị phải khớp nhau.
 
-**KỲ VỌNG chạy test**: FAIL cho tới khi bug được backend sửa (test assert theo ĐÚNG spec, không hạ
-chuẩn để PASS theo hành vi sai hiện tại) - giữ lại làm regression test, tự chuyển PASS khi sửa
-xong. Đã chạy live 2 lần liên tiếp (2026-08-27), cả 2 đều FAIL đúng như dự kiến, cùng 1 bằng chứng.
+**KỲ VỌNG chạy test**: PASS.
 
 ---
 

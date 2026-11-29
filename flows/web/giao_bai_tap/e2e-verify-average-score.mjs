@@ -2,14 +2,9 @@
 /**
  * REGRESSION TEST — cột "ĐIỂM TB" trên "Danh sách bài tập đã giao" (Web GV) khi học sinh retake.
  *
- * ĐÃ XÁC NHẬN THẬT (2026-08-27, đối chiếu 11/11 assignment thật có retake, khớp CHÍNH XÁC): công
- * thức thực tế đang dùng là MAX(điểm các lần làm)/SỐ LẦN LÀM, thay vì chỉ MAX(điểm các lần làm)
- * như acceptance criteria gốc mô tả ("dùng điểm lần làm cao nhất khi retake"). HS retake càng
- * nhiều thì điểm hiển thị càng bị kéo thấp giả tạo - xem docblock
- * automation/giao_bai_tap/runtime/verifyAverageScoreFlow.js để biết chi tiết + ví dụ thật.
- *
- * TEST NÀY DỰ KIẾN SẼ FAIL cho tới khi backend sửa bug - giữ lại làm regression test (assert
- * đúng theo spec, không hạ chuẩn để PASS theo hành vi sai hiện tại).
+ * Công thức ĐÚNG (xác nhận trực tiếp từ user 2026-11-28): MAX(điểm các lần làm) / SỐ LẦN LÀM. Bản
+ * ghi nhận trước đó (2026-08-27) coi công thức này là bug - đó là hiểu SAI acceptance criteria gốc,
+ * không phải lỗi backend - xem docblock automation/giao_bai_tap/runtime/verifyAverageScoreFlow.js.
  *
  * CHỈ ĐỌC - không tạo/sửa/xóa dữ liệu nào.
  *
@@ -40,7 +35,7 @@ async function main() {
   console.log(`\nKết quả: ${result.status}`);
   if (result.candidate) {
     console.log(`  Assignment: "${result.candidate.itemName}" (lớp ${result.candidate.className}, hạn nộp ${result.candidate.dueDateLine})`);
-    console.log(`  Điểm các lần làm: ${JSON.stringify(result.candidate.attemptScores)} -> đúng ra phải là ${result.candidate.expectedCorrectAverage}`);
+    console.log(`  Điểm các lần làm: ${JSON.stringify(result.candidate.attemptScores)} -> ĐIỂM TB đúng = ${result.candidate.expectedCorrectAverage}`);
     console.log(`  ĐIỂM TB thực tế trên danh sách: ${result.actualListValue}`);
   }
 

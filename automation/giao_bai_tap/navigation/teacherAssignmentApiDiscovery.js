@@ -372,15 +372,13 @@ function isoToDdMmYyyy(iso) {
 
 /**
  * Tìm 1 room THẬT có ĐÚNG 1 HS hoàn thành nhưng làm lại (retake) ≥ 2 lần (status="done" cả 2+
- * lần) - dùng để verify cột "ĐIỂM TB" trên "Danh sách bài tập đã giao" có tính đúng theo rule đã
- * biết ("khi HS làm lại nhiều lần thì dùng điểm của lần điểm cao nhất") hay không.
+ * lần) - dùng để verify cột "ĐIỂM TB" trên "Danh sách bài tập đã giao" có tính đúng theo rule
+ * ("khi HS làm lại nhiều lần thì dùng điểm cao nhất CHIA CHO số lần làm") hay không.
  *
- * NGUỒN XÁC NHẬN THẬT (2026-08-27, đối chiếu 11 room thật có retake, tất cả đều khớp CHÍNH XÁC):
- * `room.average_score` hiện tại = MAX(điểm các lần làm) / SỐ LẦN làm - KHÔNG phải chỉ lấy điểm
- * cao nhất như acceptance criteria mô tả (case 1 HS, không retake: `average_score` LUÔN khớp
- * đúng điểm lần làm duy nhất - bug CHỈ xảy ra khi có retake). Test dùng hàm này để lấy 1 case retake
- * thật + tính sẵn `expectedCorrectAverage` (= điểm cao nhất, đúng theo spec) so với
- * `apiAverageScoreShownOnList` (giá trị hiện đang hiển thị, có thể sai) để caller tự assert.
+ * SỬA 2026-11-28 (xác nhận trực tiếp từ user - KHÔNG phải bug như ghi nhận 2026-08-27): rule đúng
+ * là `room.average_score` = MAX(điểm các lần làm) / SỐ LẦN làm - bản ghi nhận cũ (dựa vào acceptance
+ * criteria đọc là "chỉ lấy điểm cao nhất", đối chiếu 11 room thật 2026-08-27) đã hiểu SAI spec, không
+ * phải code sai. `expectedCorrectAverage` dưới đây tính theo ĐÚNG công thức MAX/SỐ_LẦN_LÀM này.
  *
  * @param {{ maxPages?: number }} [params]
  * @returns {Promise<null | { roomId, className, itemName, dueDateLine, attemptScores,
@@ -414,7 +412,7 @@ export async function findRetakeAverageScoreCandidate({ maxPages = 6 } = {}) {
           dueDateLine: isoToDdMmYyyy(room.end_time),
           attemptScores,
           attemptsCount: attemptScores.length,
-          expectedCorrectAverage: Math.max(...attemptScores),
+          expectedCorrectAverage: Math.max(...attemptScores) / attemptScores.length,
           apiAverageScoreShownOnList: room.average_score,
         };
       }

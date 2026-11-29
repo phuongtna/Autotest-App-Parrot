@@ -66,6 +66,32 @@ function checkButtonTap() {
   return { tapOn: { id: "exercise_check_button", optional: true } };
 }
 
+// BUG THẬT (2026-11-29, live-verify trực tiếp qua _scratch_debug_tap_maintain.mjs, câu "Choose the
+// word with different stress", exam RV2.1): `tapOn: "<text>"` (CHOICE/TRUE_FALSE) có thể FAIL
+// "Element not found" DÙ `bridge.hierarchy()` NGAY TRƯỚC ĐÓ xác nhận rõ text này CÓ THẬT trên màn
+// (collectTexts() thấy "maintain"/"habit" bình thường) - cô lập xác nhận: `tapOn: {id:
+// "exercise_answer_2"}` (CÙNG phần tử, CÙNG thời điểm) THÀNH CÔNG ngay, chỉ riêng tapOn-theo-TEXT
+// của Maestro không đáng tin cho dạng câu này (không phải lỗi app/dữ liệu/encoding - đã loại trừ
+// qua kiểm tra codepoint). Đây đúng nguyên tắc Task 2 của spec HARDEN: "ưu tiên stable testID, text
+// chỉ là phương án hỗ trợ". SỬA: resolve ĐÚNG `exercise_answer_{i}` chứa text đáp án rồi tap THEO
+// ID - fallback về tap text cũ CHỈ khi không resolve được id (an toàn, không đổi hành vi nhánh đó).
+export function findAnswerIdByText(tree, answerText) {
+  let found = null;
+  const re = /^exercise_answer_(\d+)$/;
+  const walk = (node) => {
+    if (found !== null || !node) return;
+    const attrs = node.attributes || {};
+    const m = re.exec(attrs["resource-id"] || "");
+    if (m && collectTexts(node).includes(answerText)) {
+      found = m[1];
+      return;
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(tree);
+  return found;
+}
+
 // PERF FIX (2026-10-01, đo THẬT trên thiết bị 3201d866d40a1681 - xem PERF PROFILE REPORT phiên tối
 // ưu Self-Learning, mục "Question execution"): TRƯỚC ĐÂY mỗi câu luôn tốn ÍT NHẤT 2 lượt `maestro
 // test` RIÊNG (1: chọn đáp án + Kiểm tra, 1: bấm tiếp sau khi đã xác nhận "Chính xác" qua 1 lượt
@@ -221,12 +247,29 @@ export class VuiHocExamEngine {
   }
 
   async _answerChoice(questionModel, tree, maxAttempts) {
-    const scrollResult = await ensureIdVisible(this.bridge, tree, /^exercise_check_button$/);
-    const scrolledTree = scrollResult.tree;
-    const texts = collectTexts(scrolledTree);
-    const isVisible = (t) => texts.some((x) => new RegExp(`^${t}$`).test(x));
+    let scrollResult = await ensureIdVisible(this.bridge, tree, /^exercise_check_button$/);
+    let scrolledTree = scrollResult.tree;
+    let texts = collectTexts(scrolledTree);
+    let isVisible = (t) => texts.some((x) => new RegExp(`^${t}$`).test(x));
 
-    const action = decideAnswerAction(scrolledTree, isVisible, questionModel, true);
+    let action = decideAnswerAction(scrolledTree, isVisible, questionModel, true);
+    // BUG THẬT (2026-11-29, live-verify 2 lượt E2E riêng biệt, CÙNG câu "Ø"/zero-article): câu này
+    // fail decideAnswerAction() NGAY SAU KHI vừa chuyển từ câu trước (0.0s, không retry nào) trong
+    // pipeline chạy TUẦN TỰ nhanh, nhưng LUÔN thành công khi test ĐỘC LẬP (có độ trễ tự nhiên giữa
+    // các bước debug) - cùng lớp "SỰ CỐ SETTLE" đã ghi nhận nhiều lần trong navigationEngine.js:
+    // `advanceIfCorrectSteps()` chỉ chờ 1200ms trước khi trả lại cho vòng lặp đọc hierarchy() NGAY
+    // câu kế - có thể chưa đủ cho MỌI trường hợp (câu chứa glyph đặc biệt như "Ø" có thể cần thêm
+    // thời gian render font lần đầu). SỬA: bounded retry (ĐÚNG 1 lần, có chờ) thay vì báo
+    // "unsupported" ngay - KHÔNG đoán đáp án, chỉ đọc lại hierarchy fresh rồi thử decide lại.
+    if (!action) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const retryTree = await this.bridge.hierarchy();
+      scrollResult = await ensureIdVisible(this.bridge, retryTree, /^exercise_check_button$/);
+      scrolledTree = scrollResult.tree;
+      texts = collectTexts(scrolledTree);
+      isVisible = (t) => texts.some((x) => new RegExp(`^${t}$`).test(x));
+      action = decideAnswerAction(scrolledTree, isVisible, questionModel, true);
+    }
     if (!action) {
       return {
         supported: false,
@@ -234,7 +277,13 @@ export class VuiHocExamEngine {
         texts,
       };
     }
-    const tapStep = action.type === "TEXT_CHOICE" ? { tapOn: action.text } : { tapOn: { point: action.point } };
+    let tapStep;
+    if (action.type === "TEXT_CHOICE") {
+      const answerId = findAnswerIdByText(scrolledTree, action.text);
+      tapStep = answerId ? { tapOn: { id: `exercise_answer_${answerId}` } } : { tapOn: action.text };
+    } else {
+      tapStep = { tapOn: { point: action.point } };
+    }
     // Đáp án CỐ ĐỊNH (không cần đọc lại thiết bị) -> buildSelectSteps() không tốn thêm lượt nào.
     const buildSelectSteps = () => [tapStep];
     const verify = await this._submitAndVerify(maxAttempts, buildSelectSteps);

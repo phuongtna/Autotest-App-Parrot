@@ -3,12 +3,13 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { config } from "../src/config.js";
-import { MaestroBridge } from "../bridge/maestroBridge.js";
+import { MaestroMcpBridge } from "../bridge/maestroMcpBridge.js";
 import { NavigationEngine } from "../navigation/navigationEngine.js";
 import { VuiHocExamEngine } from "./vuiHocExamEngine.js";
 import { runVuiHocQuestionPool, captureScreenshotViaAdb } from "./vuiHocExamRunner.js";
 import { pickRandomExerciseWithRetry } from "../discovery/cli.js";
 import { getEntityId, getEntityName } from "../discovery/entityId.js";
+import { isSupportedQuestion } from "./vuiHocQuestionMatcher.js";
 
 /**
  * "Random Vui học Exercise E2E": random 1 Book(SELF_LEARN)/Unit(published)/Lesson/Exercise THẬT
@@ -126,8 +127,32 @@ function backIfNeeded() {
 
 // export thêm (không đổi hành vi) để orchestrator khác tái sử dụng cùng cơ chế reset giữa các
 // lượt random+navigate - xem docblock runVuiHocRandomTargetScore.mjs.
+//
+// BUG THẬT đã xác nhận (2026-11-29, live-verify 2 lượt chạy thật riêng biệt, 5/5 lượt NAVIGATE thật
+// sự chạm thiết bị đều fail): CÙNG NGUYÊN NHÂN đã từng gặp/sửa cho tab "Bài tập" (xem docblock
+// `scrollToTop()` trong bai_tap/discovery/findAssignment.js) - Android GIỮ NGUYÊN vị trí cuộn của
+// màn "Vui học" khi rời/quay lại tab. Lượt NAVIGATE đầu (vd cuộn sâu tìm Unit/Lesson rồi fail) để
+// lại màn Book-home bị cuộn xuống; back x3 + tap tab KHÔNG tự cuộn lại lên đỉnh, nên
+// `NavigationEngine._ensureUnitOpenSteps()` (yêu cầu "Tất cả units" visible NGAY, không tự cuộn
+// lên) fail cứng "Assertion is false: Tất cả units is visible" cho MỌI lượt retry SAU ĐÓ - cascade
+// sai lệch hẳn nguyên nhân thật (giống hệt mô tả bug cũ ở trên). SỬA: dùng LẠI `scrollUntilVisible`
+// GỐC của Maestro, direction "UP", nhắm "Tất cả units" làm anchor - best-effort (không throw nếu
+// không có - vd Khối/Unit đang ở hiếm khi không có units khác để "Tất cả" trỏ tới).
 export async function resetToVuiHocHome(bridge) {
+  // BUG THẬT (2026-11-29, live-verify nhiều lượt - xuất phát từ màn Kết quả/"Làm lại"): màn "Dẫn
+  // nhập" sau khi bấm "Làm lại" (hoặc màn Kết quả tự nó) KHÔNG phản hồi "back" như màn thường -
+  // back x3 có thể bị "mắc kẹt" ở đây (không rời được), khiến bước sau đó fail cứng "happy_learning_
+  // book_selector not found" vì vẫn chưa thật sự về Book-home. Cùng lớp idiom "Dẫn nhập" đã dùng ở
+  // `_openGroupSteps()` (navigationEngine.js) - "Tiếp theo" optional, bounded 2 lượt - thêm TRƯỚC
+  // back để dọn màn này nếu có, không ảnh hưởng khi không có màn nào như vậy (optional, no-op).
+  await bridge.runSteps([
+    { tapOn: { text: "Tiếp theo", optional: true } },
+    { waitForAnimationToEnd: { timeout: 1000 } },
+    { tapOn: { text: "Tiếp theo", optional: true } },
+    { waitForAnimationToEnd: { timeout: 1000 } },
+  ]);
   await bridge.runSteps([backIfNeeded(), backIfNeeded(), backIfNeeded(), { tapOn: { id: "tab_happy_learning" } }, { waitForAnimationToEnd: { timeout: 1500 } }]);
+  await bridge.runSteps([{ scrollUntilVisible: { element: { text: "Tất cả units" }, direction: "UP", timeout: 8000 } }]);
 }
 
 async function main() {
@@ -135,7 +160,12 @@ async function main() {
   const maxNavigateAttempts = Number(process.env.MAX_NAVIGATE_ATTEMPTS || 5);
   const overallStart = nowNs();
 
-  const bridge = new MaestroBridge({ appId: config.appId, deviceId: config.deviceId || undefined });
+  // PERF (xem _scratch_perf_pilot_mcp.mjs - đo thật 435s vs 647-890s của MaestroBridge CLI-per-call):
+  // 1 tiến trình `maestro mcp` DUY NHẤT sống xuyên suốt (navigate + trả lời) thay vì spawn/kill CLI
+  // riêng cho mỗi lượt.
+  const bridge = new MaestroMcpBridge({ appId: config.appId, deviceId: config.deviceId || undefined });
+  await bridge.start();
+  try {
   const nav = new NavigationEngine(bridge);
 
   let discoverInfo = null;
@@ -144,6 +174,10 @@ async function main() {
   let navigateSeconds = 0;
   let navigateError = null;
   const navigateAttempts = [];
+  // Candidate filtering TRƯỚC khi random (HARDEN SELF-LEARNING spec mục V/VI) - tránh đúng
+  // anti-pattern "random toàn bộ CMS rồi mới phát hiện bài không hỗ trợ" (vd SPEAK) tốn cả 1 lượt
+  // NAVIGATE thật trên thiết bị chỉ để phát hiện ở Answer Engine. Dedup theo examId trong cùng session.
+  const triedExamIds = new Set();
 
   for (let attempt = 1; attempt <= maxNavigateAttempts; attempt++) {
     log(`\n[DISCOVER] (lượt ${attempt}/${maxNavigateAttempts}) Random Book(SELF_LEARN) -> Unit(published) -> Lesson -> Exercise qua CMS...`);
@@ -179,6 +213,28 @@ async function main() {
     log(`[DISCOVER] Exercise: ${navTarget.exercise.name}`);
     log(`[DISCOVER] Exam: ${examData.examName} (${examData.examId}) - ${pickedQuestions.length} câu: ${discoverInfo.types.join(", ")}`);
     log(`[DISCOVER] Thời gian random CMS: ${discoverSeconds.toFixed(2)}s`);
+
+    if (triedExamIds.has(examData.examId)) {
+      navigateAttempts.push({ attempt, discoverInfo, skipped: "DUPLICATE_CANDIDATE" });
+      log(`[DISCOVER] Exam này đã thử ở lượt trước - random lại, không lặp lại candidate này.`);
+      continue;
+    }
+    triedExamIds.add(examData.examId);
+
+    const unsupported = pickedQuestions.filter((q) => !isSupportedQuestion(q));
+    if (unsupported.length > 0) {
+      navigateAttempts.push({
+        attempt,
+        discoverInfo,
+        skipped: "UNSUPPORTED_QUESTION_TYPE",
+        unsupportedTypes: [...new Set(unsupported.map((q) => q.type))],
+      });
+      log(
+        `[DISCOVER] Exercise có câu type không hỗ trợ (${[...new Set(unsupported.map((q) => q.type))].join(", ")}) ` +
+          `- random lại, KHÔNG điều hướng (tránh tốn 1 lượt NAVIGATE thật chỉ để phát hiện ở Answer Engine).`,
+      );
+      continue;
+    }
 
     log("\n[NAVIGATE] Điều hướng trên thiết bị vào đúng bài...");
     const navigateStart = nowNs();
@@ -218,12 +274,18 @@ async function main() {
     }
   }
 
-  if (navigateError) {
+  if (!questions) {
+    // FIX (2026-11-29): THÊM candidate filtering (skip mà KHÔNG navigate) ở trên khiến 1 lượt chạy
+    // hết `maxNavigateAttempts` có thể KHÔNG còn navigateError nào (toàn bộ bị skip do
+    // UNSUPPORTED_QUESTION_TYPE/DUPLICATE_CANDIDATE) - check cũ `if (navigateError)` sẽ bỏ sót
+    // case này (questions vẫn null nhưng navigateError cũng null) và rơi xuống gọi
+    // runVuiHocQuestionPool({questions: null}) bên dưới -> crash. Đổi điều kiện dừng thành
+    // "không có questions nào vào được bài" (đúng ý nghĩa thật), KHÔNG chỉ dựa vào navigateError.
     const summary = {
       discoverInfo,
       maxAttemptsPerQuestion,
       maxNavigateAttempts,
-      stoppedReason: "NAVIGATE_FAILED",
+      stoppedReason: navigateError ? "NAVIGATE_FAILED" : "NO_ELIGIBLE_CANDIDATE",
       navigateError,
       navigateAttempts,
       finalResult: null,
@@ -294,6 +356,9 @@ async function main() {
       `(${bridge.testInvocationCount} test + ${bridge.hierarchyInvocationCount} hierarchy)`,
   );
   if (summary.stoppedReason !== "COMPLETED") process.exitCode = 1;
+  } finally {
+    await bridge.stop();
+  }
 }
 
 // Guard: KHÔNG tự chạy main() khi file này được import làm module (vd `resetToVuiHocHome` dùng

@@ -6,7 +6,7 @@ import { config } from "../src/config.js";
 import { MaestroBridge } from "../bridge/maestroBridge.js";
 import { NavigationEngine } from "../navigation/navigationEngine.js";
 import { resolveVuiHocExamQuestions } from "./vuihocQuestionResolver.js";
-import { VuiHocExamEngine } from "./vuiHocExamEngine.js";
+import { VuiHocExamEngine, findAnswerIdByText } from "./vuiHocExamEngine.js";
 import { findMatchingPoolEntry, detectQuestionUiType } from "./vuiHocQuestionMatcher.js";
 import { resolveSortTargetOrder, computeNextSortMove } from "./vuiHocSortHandler.js";
 import {
@@ -102,7 +102,13 @@ async function runChoiceScenario(bridge, questionModel, tree, scenario) {
   const correctAction = decideAnswerAction(scrolledTree, isVisible, questionModel, true);
   if (!correctAction) return { supported: false, reason: "CHOICE: không suy ra được đáp án ĐÚNG." };
 
-  const stepFor = (action) => (action.type === "TEXT_CHOICE" ? { tapOn: action.text } : { tapOn: { point: action.point } });
+  // Tap theo ID ổn định thay vì text - xem BUG THẬT trong vuiHocExamEngine.js#findAnswerIdByText()
+  // (tapOn-theo-text của Maestro có thể "Element not found" dù text đó THẬT SỰ có trên màn).
+  const stepFor = (action) => {
+    if (action.type !== "TEXT_CHOICE") return { tapOn: { point: action.point } };
+    const answerId = findAnswerIdByText(scrolledTree, action.text);
+    return answerId ? { tapOn: { id: `exercise_answer_${answerId}` } } : { tapOn: action.text };
+  };
 
   const attempt1 = await submitAndRead(bridge, [stepFor(wrongAction)]);
   const attempts = [attempt1];
@@ -318,7 +324,7 @@ async function main() {
   }
 
   log(`[ScenarioMatrix] Resolving "${bookName}" > "${unitName}" > "${lessonName}" > "${exerciseName}"`);
-  const { examId, examName, questions } = await resolveVuiHocExamQuestions({ bookName, unitName, lessonName, exerciseName });
+  const { examId, examName, questions, groupPath } = await resolveVuiHocExamQuestions({ bookName, unitName, lessonName, exerciseName });
   log(`[ScenarioMatrix] Exam "${examName}" (${examId}) - ${questions.length} câu: ${questions.map((q) => q.type).join(", ")}`);
   log(`[ScenarioMatrix] SCENARIO_MAP: ${JSON.stringify(scenarioMap)}`);
 
@@ -328,7 +334,15 @@ async function main() {
   } else {
     const nav = new NavigationEngine(bridge);
     const navStart = nowNs();
-    await nav.navigateTo({ book: { name: bookName }, unit: { name: unitName }, lesson: { name: lessonName }, exercise: { name: exerciseName } });
+    // FIX (xem vuihocQuestionResolver.js): truyền `groups` thật (groupPath) - TRƯỚC ĐÂY thiếu, khiến
+    // Exercise lồng trong nhóm (vd "Thử thách") fail navigate (xác nhận live 2026-11-29).
+    await nav.navigateTo({
+      book: { name: bookName },
+      unit: { name: unitName },
+      lesson: { name: lessonName },
+      groups: groupPath.map((g) => ({ name: g.name })),
+      exercise: { name: exerciseName },
+    });
     log(`[ScenarioMatrix] Đã vào bài (${secondsSince(navStart).toFixed(2)}s).`);
   }
 
@@ -350,6 +364,28 @@ async function main() {
  * tự lo phần discover/navigate + tính `scenarioMap` riêng.
  * @param {{bridge: MaestroBridge, questions: Array, scenarioMap: Record<string,"A"|"B"|"C">}} args
  */
+/**
+ * BUG THẬT (2026-11-29, live-verify 3 lượt E2E random KHÁC NHAU - "SỰ CỐ SETTLE" cuối bài): ngay
+ * sau câu CUỐI cùng được trả lời đúng, vòng lặp đọc hierarchy() NGAY LẬP TỨC có thể gặp màn ĐANG
+ * chuyển tiếp sang Kết quả - biểu hiện qua 2 NHÁNH LỖI KHÁC NHAU tuỳ lúc đọc trúng giai đoạn nào:
+ *   - `findMatchingPoolEntry()` ném NO_CANDIDATE_QUESTION (còn thấy exercise_answer_0 thoáng qua).
+ *   - `detectQuestionUiType()` trả về null hẳn (UNKNOWN_SCREEN_TYPE - màn hình ở giữa transition,
+ *     không khớp BẤT KỲ uiType nào) - NHÁNH THỨ 2 này mới phát hiện (live-verify lượt "Thử thách 3",
+ *     Khối 10/Review 2/Skill, ĐIỂM SỐ 8 xác nhận đúng target dù log báo UNKNOWN_SCREEN_TYPE).
+ * CẢ 2 đều là CÙNG 1 nguyên nhân gốc - gộp chung 1 helper retry (bounded, đọc lại hierarchy +
+ * kiểm tra Kết quả) thay vì viết lại riêng từng chỗ.
+ */
+async function waitForResultScreenSettle(bridge, engine, { maxRetries = 3, delayMs = 1500 } = {}) {
+  for (let retry = 0; retry < maxRetries; retry++) {
+    await new Promise((r) => setTimeout(r, delayMs));
+    const retryTree = await bridge.hierarchy();
+    if (engine.isResultScreen(retryTree)) {
+      return engine.readResult(retryTree);
+    }
+  }
+  return null;
+}
+
 export async function runScenarioExam({ bridge, questions, scenarioMap }) {
   const engine = new VuiHocExamEngine(bridge);
   const pool = questions.map((q) => ({ question: q, answered: false }));
@@ -358,9 +394,25 @@ export async function runScenarioExam({ bridge, questions, scenarioMap }) {
   let stoppedReason = "COMPLETED";
   let finalResult = null;
 
+  // PERF FIX (2026-11-29, Phase B - CÓ BẰNG CHỨNG profiling, xem vuihoc_target_score_profiling_*
+  // .json): đo thật xác nhận hierarchy() RẺ (~0.3-0.7s, KHÔNG phải bottleneck) nhưng vẫn là 1 lượt
+  // gọi MCP thừa nếu câu TRƯỚC đã trả `nextTree` (đã CHẮC CHẮN phản ánh đúng màn kế tiếp - xem
+  // vuiHocExamEngine.js#_submitAndVerify()). ÁP DỤNG LẠI nguyên pattern `pendingNextTree` đã proven
+  // ở vuiHocExamRunner.js#runVuiHocQuestionPool() (KHÔNG viết cơ chế mới) - file NÀY (runScenarioExam,
+  // đường chạy THẬT của target-score) trước đây CHƯA có tối ưu này, luôn đọc hierarchy() mới mỗi
+  // vòng lặp dù câu trước đã có sẵn tree đúng.
+  let pendingNextTree = null;
+
   let iter = 0;
   for (; iter < maxIterations; iter++) {
-    const tree = await bridge.hierarchy();
+    // PERF PROFILING (2026-11-29, Phase A - THUẦN ĐO ĐẠC, không đổi hành vi): nhãn phase cho lượt
+    // hierarchy() ĐẦU mỗi vòng lặp (detect Kết quả/uiType/matching) - TÁCH riêng khỏi
+    // "vuihoc:q{n}" (chỉ bao bọc answerCurrentQuestion()) để `bridge.callLog` (đã có sẵn ở
+    // MaestroMcpBridge, xem setPhase()/_logCall()) phân biệt được "overhead vòng lặp" và "thời
+    // gian trả lời thật" - CÙNG pattern đã dùng ở vuiHocExamRunner.js#runVuiHocQuestionPool().
+    bridge.setPhase?.(`vuihoc:loop_overhead_${iter + 1}`);
+    const tree = pendingNextTree ?? (await bridge.hierarchy());
+    pendingNextTree = null;
     if (engine.isResultScreen(tree)) {
       finalResult = engine.readResult(tree);
       log(`[ScenarioMatrix] Đã tới màn Kết quả sau ${iter} câu. finalResult=${JSON.stringify(finalResult)}`);
@@ -368,6 +420,16 @@ export async function runScenarioExam({ bridge, questions, scenarioMap }) {
     }
     const uiType = detectQuestionUiType(tree);
     if (!uiType) {
+      // Chỉ coi là settle-cuối-bài khi pool ĐÃ dùng hết (xem comment waitForResultScreenSettle() -
+      // còn candidate chưa dùng thì đây là UNKNOWN_SCREEN_TYPE THẬT, không được che giấu).
+      if (pool.every((e) => e.answered)) {
+        const settledResult = await waitForResultScreenSettle(bridge, engine);
+        if (settledResult) {
+          finalResult = settledResult;
+          log(`[ScenarioMatrix] Đã tới màn Kết quả sau ${iter} câu (sau retry settle - nhánh UNKNOWN_SCREEN_TYPE). finalResult=${JSON.stringify(finalResult)}`);
+          break;
+        }
+      }
       stoppedReason = "UNKNOWN_SCREEN_TYPE";
       log(`[ScenarioMatrix] DỪNG - không nhận diện được UI type (vòng ${iter}).`);
       break;
@@ -376,13 +438,34 @@ export async function runScenarioExam({ bridge, questions, scenarioMap }) {
     try {
       entry = findMatchingPoolEntry(tree, uiType, pool);
     } catch (err) {
+      // BUG THẬT (2026-11-29, live-verify E2E 20/20 câu - CÙNG lớp "SỰ CỐ SETTLE" đã gặp nhiều lần):
+      // đã trả lời ĐỦ cả pool (mọi entry answered=true) nhưng `detectQuestionUiType()` NGAY SAU câu
+      // CUỐI vẫn đọc phải cây CHƯA kịp chuyển hẳn sang màn Kết quả (vẫn còn thấy exercise_answer_0
+      // thoáng qua lúc đang transition) -> NO_CANDIDATE_QUESTION SAI (pool đã hết SẠCH, không phải
+      // lỗi matching thật). Chỉ retry khi ĐÃ dùng hết pool (an toàn - không che giấu AMBIGUOUS_MATCH/
+      // SANITY_CHECK_FAILED thật sự, những lỗi đó xảy ra khi còn candidate chưa dùng).
+      const allAnswered = pool.every((e) => e.answered);
+      if (err.message.startsWith("NO_CANDIDATE_QUESTION") && allAnswered) {
+        const settledResult = await waitForResultScreenSettle(bridge, engine);
+        if (settledResult) {
+          finalResult = settledResult;
+          log(`[ScenarioMatrix] Đã tới màn Kết quả sau ${iter} câu (sau retry settle). finalResult=${JSON.stringify(finalResult)}`);
+          break;
+        }
+      }
       stoppedReason = `MATCH_ERROR: ${err.message}`;
       log(`[ScenarioMatrix] DỪNG - ${err.message}`);
       break;
     }
     const scenario = scenarioMap[entry.question.id] || "A";
+    const qIndex = perQuestionResults.length + 1;
     const qStart = nowNs();
-    log(`[ScenarioMatrix] Câu ${perQuestionResults.length + 1}: cmsId=${entry.question.id} cmsType=${entry.question.type} uiType=${uiType} scenario=${scenario}`);
+    // PERF PROFILING (2026-11-29, Phase A) - tái dùng NGUYÊN pattern testInvocationCount/
+    // hierarchyInvocationCount đã có ở vuiHocExamRunner.js, KHÔNG viết cơ chế đếm mới.
+    const testCallsBefore = bridge.testInvocationCount;
+    const hierarchyCallsBefore = bridge.hierarchyInvocationCount;
+    bridge.setPhase?.(`vuihoc:q${qIndex}`);
+    log(`[ScenarioMatrix] Câu ${qIndex}: cmsId=${entry.question.id} cmsType=${entry.question.type} uiType=${uiType} scenario=${scenario}`);
 
     let record;
     if (scenario === "A") {
@@ -392,6 +475,10 @@ export async function runScenarioExam({ bridge, questions, scenarioMap }) {
       } catch (err) {
         outcome = { supported: false, reason: `THROW: ${err.message}` };
       }
+      // PERF FIX (xem comment "pendingNextTree" đầu hàm) - tái sử dụng tree câu KẾ TIẾP nếu engine
+      // đã trả kèm (CHỈ nhánh "đúng, banner đã biến mất" - xem _submitAndVerify() - các nhánh khác
+      // trả null, vòng lặp sau tự đọc hierarchy() fresh như cũ, KHÔNG đổi hành vi).
+      pendingNextTree = outcome.nextTree ?? null;
       record = { cmsId: entry.question.id, cmsType: entry.question.type, uiType, scenario, seconds: secondsSince(qStart), ...outcome };
     } else {
       let outcome;
@@ -403,9 +490,14 @@ export async function runScenarioExam({ bridge, questions, scenarioMap }) {
       }
       record = { cmsId: entry.question.id, cmsType: entry.question.type, uiType, scenario, seconds: secondsSince(qStart), ...outcome };
     }
+    record.testInvocations = bridge.testInvocationCount - testCallsBefore;
+    record.hierarchyInvocations = bridge.hierarchyInvocationCount - hierarchyCallsBefore;
     entry.answered = true;
     perQuestionResults.push(record);
-    log(`[ScenarioMatrix]   -> supported=${record.supported} (${record.seconds.toFixed(1)}s)`);
+    log(
+      `[ScenarioMatrix]   -> supported=${record.supported} (${record.seconds.toFixed(1)}s, ` +
+        `${record.testInvocations} runSteps + ${record.hierarchyInvocations} hierarchy)`,
+    );
     if (!record.supported) {
       stoppedReason = "UNSUPPORTED_QUESTION";
       log(`[ScenarioMatrix] DỪNG - câu "${entry.question.id}" không hỗ trợ: ${record.reason}`);

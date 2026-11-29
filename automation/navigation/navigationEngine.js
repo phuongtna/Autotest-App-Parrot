@@ -75,6 +75,24 @@
  * bước Maestro giống HỆT trước khi sửa - tương thích ngược hoàn toàn.
  */
 import { ensureTextVisible } from "../bridge/scrollUntilVisible.js";
+import { hasResourceId } from "../bai_tap/navigation/homeworkExamEngine.js";
+
+// BUG THẬT (2026-11-29, live-verify runVuiHocRandomTargetScore.mjs - "Khối 8 > Review 2 >
+// Language > [group Language] > Language"): Group và Exercise TRÙNG TÊN - `_openExerciseSteps()`
+// tap theo TEXT "Language" nhưng Maestro có thể khớp NHẦM 1 node "Language" khác (header/breadcrumb
+// còn sót từ Group) thay vì đúng hàng Exercise, khiến `result.success` vẫn true (Maestro không báo
+// lỗi, chỉ là tap trúng chỗ khác) trong khi app vẫn đứng ở màn danh sách - navigateTo() khi đó báo
+// SUCCESS SAI, để UNKNOWN_SCREEN_TYPE xảy ra sâu hơn ở Answer Engine (xác nhận thật qua screenshot:
+// vẫn ở màn Unit "Review 2" với card Group + Exercise riêng biệt, không phải màn câu hỏi). SỬA:
+// xác nhận THẬT đã vào màn làm bài (không chỉ tin `result.success`) bằng 1 marker CHUNG cho MỌI
+// dạng câu Vui học hiện có - `exercise_check_button` (tap "Kiểm tra", có ở CHOICE/FILL_WORD/
+// DRAG_DROP/SORT/CONNECT/TRUE_FALSE - xem checkButtonTap() trong vuiHocExamEngine.js) hoặc
+// `exercise_speak_section` (SPEAK - KHÔNG có nút Kiểm tra, xem flows/app/exercise/
+// EX-21-speak-ui-any-build.yaml) - tái dùng NGUYÊN `hasResourceId()` đã có (homeworkExamEngine.js),
+// KHÔNG viết matcher mới.
+function isExerciseContentScreen(tree) {
+  return hasResourceId(tree, /^exercise_check_button$/) || hasResourceId(tree, /^exercise_speak_section$/);
+}
 
 export class NavigationEngine {
   /** @param {import("../bridge/maestroBridge.js").MaestroBridge} bridge */
@@ -495,6 +513,15 @@ export class NavigationEngine {
         ...this._openExerciseSteps(exercise.name),
       ]);
       if (!result.success) fail(result.error);
+      // FIX trùng tên Group/Exercise (xem comment isExerciseContentScreen() ở đầu file): không tin
+      // tuyệt đối `result.success` - xác nhận THẬT đã vào màn làm bài bằng 1 lượt hierarchy rời.
+      const flatTree = await this.bridge.hierarchy();
+      if (!isExerciseContentScreen(flatTree)) {
+        fail(
+          `đã tap "${exercise.name}" nhưng KHÔNG vào được màn làm bài thật (WRONG_SCREEN - có thể ` +
+            `trùng tên với Group/Lesson Item khác cùng tên, vẫn đang ở màn danh sách).`,
+        );
+      }
       return;
     }
 
@@ -552,27 +579,89 @@ export class NavigationEngine {
           `(không tìm thấy node title khớp trong hierarchy).`,
       );
     }
+    // BUG THẬT (2026-11-29, live-verify case "Khối 8 > Review 2 > Language" - Lesson/Group/
+    // Exercise CẢ 3 CÙNG TÊN "Language"): tap "_toggle" TRƯỚC ĐÂY vô điều kiện, giả định accordion
+    // luôn bắt đầu COLLAPSED - SAI khi thiết bị còn đang ở trạng thái ĐÃ EXPAND từ trước (vd lượt
+    // chạy/debug trước chưa collapse lại) - tap thêm 1 lần làm SẬP accordion xuống thay vì mở,
+    // khiến bước tìm group[0] sau đó chạy trên cây ĐÃ COLLAPSE, rơi về so khớp TEXT "Language" và
+    // khớp NHẦM node khác cùng tên (Lesson header, không phải đúng hàng Group) -> navigateTo() báo
+    // SUCCESS sai (đã sửa phần phát hiện ở isExerciseContentScreen(), nhưng gốc rễ vẫn phải sửa ở
+    // đây để navigate THẬT SỰ thành công thay vì chỉ báo lỗi sớm hơn).
+    //
+    // SỬA: dùng ID ỔN ĐỊNH xác nhận thật qua uiautomator dump trực tiếp trên thiết bị
+    // (`happy_learning_lesson_{n}_item_{m}_group`/`_name`, KHÔNG phụ thuộc text) thay vì mù quáng
+    // tap toggle rồi so khớp text - CHỈ tap toggle khi item[0] CHƯA xuất hiện (thật sự collapsed).
     this.bridge.setPhase?.("nav:lesson_toggle");
-    await this.bridge.tap({ id: `happy_learning_lesson_${lessonIndex}_toggle` });
-    tree = await this.bridge.hierarchy(); // ASYNC MIGRATION - xem comment phía trên.
+    let firstItemIndex = this._findLessonItemIndexByName(tree, lessonIndex, groups[0].name);
+    if (firstItemIndex === null) {
+      // BUG THẬT #2 (2026-11-29, live-verify lượt 3 - CÙNG case "Language"): tap xong đọc
+      // `hierarchy()` NGAY (0 chờ, giống hệt code CŨ trước khi sửa) có thể đọc phải cây CHƯA kịp
+      // attach node con mới (animation accordion expand chưa xong) - tái hiện ĐÚNG 1/3 lượt thử
+      // (lượt 2 THÀNH CÔNG, lượt 3 THẤT BẠI y hệt bước này dù cùng exercise/cùng code, chỉ khác
+      // tốc độ settle thật của thiết bị). SỬA: thêm `waitForAnimationToEnd` NGAY SAU tap toggle
+      // (cùng idiom "SỰ CỐ SETTLE" đã dùng khắp file này cho các transition khác), rồi mới đọc
+      // hierarchy - KHÔNG đổi gì khác.
+      await this.bridge.runSteps([
+        { tapOn: { id: `happy_learning_lesson_${lessonIndex}_toggle` } },
+        { waitForAnimationToEnd: { timeout: 2000 } },
+      ]);
+      tree = await this.bridge.hierarchy(); // ASYNC MIGRATION - xem comment phía trên.
+      firstItemIndex = this._findLessonItemIndexByName(tree, lessonIndex, groups[0].name);
+      if (firstItemIndex === null) {
+        // Danh sách con dài hơn 1 màn - cuộn tìm (ensureTextVisible chỉ dùng để CUỘN + lấy tree
+        // fresh, kết quả tap vẫn theo ID ở dưới, không theo text).
+        const scrollResult = await ensureTextVisible(this.bridge, tree, groups[0].name);
+        tree = scrollResult.tree;
+        firstItemIndex = this._findLessonItemIndexByName(tree, lessonIndex, groups[0].name);
+      }
+    }
 
     for (let i = 0; i < groups.length; i++) {
       const group = groups[i];
       this.bridge.setPhase?.(`nav:group_${i + 1}_locate`);
-      const groupScroll = await ensureTextVisible(this.bridge, tree, group.name);
-      tree = groupScroll.tree;
-      if (!groupScroll.visible) {
-        fail(`Group "${group.name}" không tìm thấy sau khi mở rộng Lesson "${lesson.name}".`);
+      let groupTapStep;
+      if (i === 0) {
+        if (firstItemIndex === null) {
+          fail(`Group "${group.name}" không tìm thấy trong danh sách con của Lesson "${lesson.name}" (không khớp id "_item_N_name").`);
+        }
+        // BUG THẬT #3 (2026-11-29, cùng case "Language" - lượt chạy SAU KHI exercise đã hoàn thành
+        // từ lượt trước): id tap đổi từ "..._group" sang "..._group_done" khi item đã có trạng thái
+        // "Hoàn thành" (xác nhận qua uiautomator dump thật: "happy_learning_lesson_0_item_0_group_
+        // done" thay vì "..._group") - hardcode "_group" trước đây fail cứng "Element not found"
+        // cho MỌI exercise đã làm ít nhất 1 lần (trường hợp THẬT SỰ phổ biến khi random/retry, không
+        // phải trường hợp hiếm). SỬA: resolve ĐÚNG id đang tồn tại thật (kiểm tra cả 2 dạng), không
+        // giả định cố định 1 suffix.
+        const tapId = this._resolveLessonItemTapId(tree, lessonIndex, firstItemIndex);
+        if (!tapId) {
+          fail(`Group "${group.name}": tìm thấy tên nhưng không xác định được id tap ("_group"/"_group_done").`);
+        }
+        groupTapStep = { id: tapId };
+      } else {
+        // shortcut: cấp nhóm lồng SÂU HƠN 1 (group bên trong group) CHƯA xác nhận được id ổn định
+        // thật (chưa gặp case thật >1 cấp group để dump hierarchy đối chứng) - fallback về text
+        // match cũ, vẫn còn rủi ro trùng tên như TRƯỚC khi sửa. Nâng cấp khi có case thật xác nhận.
+        const groupScroll = await ensureTextVisible(this.bridge, tree, group.name);
+        tree = groupScroll.tree;
+        if (!groupScroll.visible) {
+          fail(`Group "${group.name}" không tìm thấy sau khi mở rộng Lesson "${lesson.name}".`);
+        }
+        groupTapStep = group.name;
       }
       this.bridge.setPhase?.(`nav:group_${i + 1}_open`);
-      // PERF FIX (2026-10-01, xem PERF PROFILE REPORT): gộp tap(group.name) VÀO CHUNG 1
-      // `runSteps()` với các bước dismiss/"Tiếp theo" ngay sau (tiết kiệm 1 lượt `maestro test`
-      // riêng/group) - AN TOÀN vì group.name VỪA được xác nhận visible bằng hierarchy FRESH
-      // (ensureTextVisible() ở trên, đọc rời qua `maestro hierarchy` CLI, không phải in-process)
-      // ngay trước khi tap - không đụng tới cơ chế scroll/locate (nguồn gốc bug "stale lazy-list"
-      // ĐÃ SỬA) chỉ gộp các tap TUẦN TỰ xác định sau khi đã xác nhận xong.
-      const groupOpenResult = await this.bridge.runSteps([
-        { tapOn: group.name },
+      // PERF FIX (2026-10-01, xem PERF PROFILE REPORT): gộp tapOn VÀO CHUNG 1 `runSteps()` với các
+      // bước dismiss/"Tiếp theo" ngay sau (tiết kiệm 1 lượt `maestro test` riêng/group) - AN TOÀN vì
+      // target VỪA được xác định bằng ID/hierarchy FRESH ở trên, không phải in-process.
+      //
+      // BUG THẬT (2026-11-29, live-verify lượt tiếp theo CÙNG case "Language"): `firstItemIndex`
+      // resolve ĐÚNG (tìm thấy id ngay lượt hierarchy() đọc TRƯỚC đó) nhưng lượt `runSteps()` TÁCH
+      // RỜI ngay sau đó (tiến trình Maestro MỚI, tự đọc lại state) đôi khi KHÔNG CÒN thấy đúng id đó
+      // ("Element not found: Id matching regex: ..._item_0_group") - cùng lớp "SỰ CỐ SETTLE" đã gặp
+      // nhiều lần trong file này (item vừa attach vào cây accessibility nhưng animation
+      // expand/layout chưa ổn định hẳn tại thời điểm Maestro CHECK lại để tap). SỬA: bounded retry
+      // (tối đa 1 lần, KHÔNG tăng timeout vô hạn) - CHỈ khi lỗi đúng dạng "Element not found" cho
+      // CHÍNH id vừa tap, đọc lại hierarchy FRESH + resolve lại index rồi thử tap lại ĐÚNG 1 lần.
+      let groupOpenResult = await this.bridge.runSteps([
+        { tapOn: groupTapStep },
         { waitForAnimationToEnd: { timeout: 2000 } },
         ...this._dismissKnownPopupsSteps(),
         { tapOn: { text: "Tiếp theo", optional: true } },
@@ -580,6 +669,24 @@ export class NavigationEngine {
         { tapOn: { text: "Tiếp theo", optional: true } },
         { waitForAnimationToEnd: { timeout: 1500 } },
       ]);
+      if (!groupOpenResult.success && i === 0 && /Element not found/.test(groupOpenResult.error || "")) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const retryTree = await this.bridge.hierarchy();
+        const retryIndex = this._findLessonItemIndexByName(retryTree, lessonIndex, group.name);
+        const retryTapId = retryIndex !== null ? this._resolveLessonItemTapId(retryTree, lessonIndex, retryIndex) : null;
+        if (retryTapId) {
+          groupTapStep = { id: retryTapId };
+          groupOpenResult = await this.bridge.runSteps([
+            { tapOn: groupTapStep },
+            { waitForAnimationToEnd: { timeout: 2000 } },
+            ...this._dismissKnownPopupsSteps(),
+            { tapOn: { text: "Tiếp theo", optional: true } },
+            { waitForAnimationToEnd: { timeout: 1500 } },
+            { tapOn: { text: "Tiếp theo", optional: true } },
+            { waitForAnimationToEnd: { timeout: 1500 } },
+          ]);
+        }
+      }
       if (!groupOpenResult.success) fail(`Mở group "${group.name}" thất bại: ${groupOpenResult.error}`);
       // PERF FIX (2026-10-01, xem PERF PROFILE REPORT): `tree` đọc ở đây CHỈ được dùng bởi
       // `ensureTextVisible()` của NHÓM KẾ TIẾP (vòng lặp sau) - nếu đây đã là group CUỐI CÙNG,
@@ -595,6 +702,14 @@ export class NavigationEngine {
     this.bridge.setPhase?.("nav:open_exercise");
     const exResult = await this.bridge.runSteps(this._openExerciseSteps(exercise.name));
     if (!exResult.success) fail(exResult.error);
+    // FIX trùng tên Group/Exercise - xem comment isExerciseContentScreen() ở đầu file.
+    const groupedTree = await this.bridge.hierarchy();
+    if (!isExerciseContentScreen(groupedTree)) {
+      fail(
+        `đã tap "${exercise.name}"${groupPathDesc} nhưng KHÔNG vào được màn làm bài thật ` +
+          `(WRONG_SCREEN - có thể trùng tên với Group/Lesson Item khác cùng tên, vẫn đang ở màn danh sách).`,
+      );
+    }
   }
 
   /**
@@ -617,5 +732,59 @@ export class NavigationEngine {
     };
     walk(tree);
     return found;
+  }
+
+  /**
+   * Tìm index `m` của `happy_learning_lesson_{lessonIndex}_item_{m}_name` có text KHỚP `itemName`
+   * - item con (Group/Exercise) NGAY DƯỚI Lesson `lessonIndex` sau khi đã mở rộng accordion. ID
+   * THẬT xác nhận qua uiautomator dump trực tiếp trên thiết bị (2026-11-29, case "Khối 8 > Review
+   * 2 > Language") - xem comment "BUG THẬT" trong navigateTo(). Tap theo
+   * `happy_learning_lesson_{lessonIndex}_item_{m}_group` (ID, không theo text) tránh trùng tên với
+   * Lesson/Exercise khác cùng text.
+   *
+   * BUG THẬT #3 (2026-11-29, live-verify lượt 4 - CÙNG case, sau khi đã trả lời dở 1 phần ở lượt
+   * trước): item đã có tiến độ (vd trả lời dở 3/20 câu) app tự thêm hậu tố " (15%)" vào text hiển
+   * thị ("Language" -> "Language (15%)") - so khớp CHÍNH XÁC trước đây không còn khớp, dù vẫn
+   * ĐÚNG item (text CMS gốc "Language" không đổi, chỉ UI thêm tiến độ). SỬA: bỏ hậu tố
+   * " (NN%)" trước khi so sánh - KHÔNG đổi quy tắc so khớp CHÍNH XÁC cho phần còn lại (vẫn là exact
+   * match sau khi strip, không phải contains/fuzzy).
+   * @returns {string|null}
+   */
+  _findLessonItemIndexByName(tree, lessonIndex, itemName) {
+    let found = null;
+    const re = new RegExp(`^happy_learning_lesson_${lessonIndex}_item_(\\d+)_name$`);
+    const stripProgressSuffix = (t) => (t || "").replace(/\s*\(\d+%\)\s*$/, "");
+    const walk = (node) => {
+      if (found !== null || !node) return;
+      const attrs = node.attributes || {};
+      const m = re.exec(attrs["resource-id"] || "");
+      if (m && stripProgressSuffix(attrs.text) === itemName) {
+        found = m[1];
+        return;
+      }
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(tree);
+    return found;
+  }
+
+  /**
+   * ID tap THẬT của item con index `itemIndex` dưới Lesson `lessonIndex` - BUG THẬT (2026-11-29,
+   * cùng case "Language", xác nhận qua uiautomator dump trực tiếp): id đổi từ
+   * `happy_learning_lesson_{n}_item_{m}_group` sang `..._group_done` khi item ĐÃ hoàn thành (checkmark
+   * xanh) - trạng thái THẬT SỰ phổ biến (bất kỳ exercise nào đã làm qua ít nhất 1 lần, không phải
+   * edge case hiếm). Kiểm tra CẢ 2 dạng id đang thật sự tồn tại trong cây, KHÔNG giả định cố định 1
+   * suffix.
+   * @returns {string|null}
+   */
+  _resolveLessonItemTapId(tree, lessonIndex, itemIndex) {
+    const candidates = [
+      `happy_learning_lesson_${lessonIndex}_item_${itemIndex}_group`,
+      `happy_learning_lesson_${lessonIndex}_item_${itemIndex}_group_done`,
+    ];
+    for (const id of candidates) {
+      if (hasResourceId(tree, new RegExp(`^${id}$`))) return id;
+    }
+    return null;
   }
 }

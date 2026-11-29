@@ -22,11 +22,11 @@ import {
   collectConnectSlots,
   resolveConnectCorrectPairs,
 } from "../bai_tap/navigation/homeworkExamEngine.js";
-
-function stripHtml(value) {
-  if (typeof value !== "string") return value;
-  return value.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim();
-}
+// BUG THẬT (2026-11-29, xem comment đầy đủ tại questionModel.js#stripHtml()): bản stripHtml() cũ
+// ở ĐÂY chỉ decode "&nbsp;", bỏ sót "&ndash;" và các entity khác - khiến getAnchorText() (anchor
+// matching cho FILL_WORD/SORT, đọc TRỰC TIẾP metadata.raw, KHÔNG qua questionModel.js) vẫn dính
+// đúng lớp bug đó. Tái dùng CHUNG 1 bản decode (KHÔNG duy trì bản sao riêng ở đây nữa).
+import { stripHtml } from "../model/questionModel.js";
 
 /** Chuẩn hoá text để SO SÁNH: Unicode NFC, bỏ HTML/entity, quy 1 kiểu dấu nháy, gộp khoảng
  * trắng/xuống dòng, hạ chữ thường - CHƯA bỏ dấu câu (dùng cho hiển thị/log). */
@@ -80,6 +80,44 @@ function isDragDropCms(q) {
 }
 function isConnectCms(q) {
   return q.type === "CONNECT";
+}
+
+// Capability registry THẬT (HARDEN SELF-LEARNING spec mục V.1: "Không hard-code bảng... nếu
+// repository thực tế có handler khác") - lấy TRỰC TIẾP từ các predicate shape-check Ở TRÊN đã dùng
+// để lọc pool matching, KHÔNG định nghĩa riêng 1 danh sách type khác có thể lệch nhau.
+//
+// TRUE_FALSE (2026-11-29, user xác nhận flows/app/exercise/EX-14-true-false-any-build.yaml đã có
+// automation cho dạng này): CMS trả `answers`/`correct` CÙNG SHAPE với "ONE" (mảng object {id,
+// content}, 1 id đúng - xem ghi chú "ONE/TRUE_FALSE" lặp lại nhiều lần trong
+// bai_tap/navigation/homeworkExamEngine.js) và UI render CÙNG id `exercise_answer_{i}` (xem
+// detectQuestionUiType() ở trên - không phân biệt ONE/TRUE_FALSE, cả 2 đều ra "CHOICE") - vì vậy
+// TRUE_FALSE ĐÃ ĐƯỢC trả lời đúng qua chính con đường CHOICE (_answerChoice()/decideAnswerAction()
+// của homeworkExamEngine.js) từ trước, KHÔNG cần handler riêng. Trước bản sửa này,
+// runVuiHocRandomTargetScore.mjs#SUPPORTED_EXACT_TYPES (nay đã xoá, dùng registry này) vẫn liệt
+// TRUE_FALSE là "UNSUPPORTED_QUESTION_TYPE" một cách SAI (hard-code thiếu, không khớp thực tế code
+// đã hỗ trợ) - khiến mọi bài có câu TRUE_FALSE bị loại khỏi target-score pool dù automation trả lời
+// được. Đây là đúng bug user chỉ ra, sửa tại gốc (registry) thay vì chỉ thêm 1 entry rời rạc.
+//
+// Hạn chế CÒN LẠI (chưa sửa, chấp nhận được - xem findMatchingPoolEntry() MIN_SCORE_BY_TYPE): nếu
+// 1 Exercise có >=2 câu TRUE_FALSE với answers giống hệt nhau ("Đúng"/"Sai" chung chung, không như
+// CHOICE thường có nội dung riêng mỗi câu), matcher sẽ KHÔNG phân biệt được -> AMBIGUOUS_MATCH (lỗi
+// rõ ràng, KHÔNG trả lời nhầm) - đây là hành vi AN TOÀN theo đúng thiết kế đã có, không phải type
+// không hỗ trợ.
+const QUESTION_TYPE_SHAPE_CHECK = {
+  ONE: isChoiceCms,
+  TRUE_FALSE: isChoiceCms,
+  FILL_WORD: isFillWordCms,
+  SORT: isSortCms,
+  DRAG_DROP: isDragDropCms,
+  CONNECT: isConnectCms,
+};
+
+/** @returns {boolean} true nếu `q.type` nằm trong registry VÀ answers/correct đúng shape mong đợi
+ * cho type đó - false cho type lạ matcher chưa biết (vd SPEAK, "DRAG_DROP_V2") HOẶC type được khai
+ * báo nhưng shape không khớp (CMS trả dữ liệu bất thường). */
+export function isSupportedQuestion(q) {
+  const check = QUESTION_TYPE_SHAPE_CHECK[q?.type];
+  return typeof check === "function" && check(q);
 }
 
 const CMS_PREDICATE_BY_UI_TYPE = {

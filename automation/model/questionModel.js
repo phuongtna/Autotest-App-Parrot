@@ -19,12 +19,81 @@
  * window.__NUXT__ (đã đóng gói toàn bộ trong discovery/examPageScraper.js).
  */
 
-function stripHtml(value) {
+// BUG THẬT (2026-11-29, live-verify E2E Khối 8/Review 2/Language, câu "cc1f2d21...", type ONE,
+// title "Choose the correct order"): stripHtml() CHỈ decode mỗi "&nbsp;" - answers[] câu này dùng
+// "&ndash;" (dấu gạch ngang EN DASH "–", CMS: "b &ndash; a &ndash; c &ndash; d") KHÔNG được decode,
+// để lại literal "&ndash;" trong `correctAnswer`/`answers[]` - khác hẳn text THẬT app render ("b –
+// a – c – d", đã decode entity đúng) - khiến vuiHocQuestionMatcher.js#scoreChoiceLike() không bao
+// giờ khớp được câu này (so khớp "&ndash;" với "–" luôn = 0 điểm) dù câu THẬT SỰ CÓ trong pool CMS
+// (không phải CMS/UI pool mismatch - đã xác nhận examId/questionId khớp 100%, chỉ là lỗi chuẩn hoá
+// text của CHÍNH automation). Cùng 1 exam này còn dùng nhiều entity khác (&aacute;, &acirc;,
+// &rarr;, &theta;... - chủ yếu trong suggest/explain_answer, không ảnh hưởng matching/tapOn, nhưng
+// &ndash; xuất hiện ngay trong answers[] nên ảnh hưởng thật). SỬA: decode TỔNG QUÁT (numeric entity
+// + bảng named entity hay gặp) thay vì liệt kê thủ công từng entity một - KHÔNG thêm dependency
+// (repo chưa có lib decode HTML entity nào) vì bảng này đủ nhỏ để tự quản lý tại đây.
+const HTML_NAMED_ENTITIES = {
+  nbsp: " ", // giữ đúng hành vi cũ (nbsp -> space thường, không phải U+00A0)
+  ndash: "–",
+  mdash: "—",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  rarr: "→",
+  larr: "←",
+  theta: "θ",
+  Oslash: "Ø",
+  oslash: "ø",
+  aacute: "á",
+  Aacute: "Á",
+  acirc: "â",
+  Acirc: "Â",
+  agrave: "à",
+  Agrave: "À",
+  atilde: "ã",
+  Atilde: "Ã",
+  ecirc: "ê",
+  Ecirc: "Ê",
+  eacute: "é",
+  Eacute: "É",
+  egrave: "è",
+  Egrave: "È",
+  iacute: "í",
+  Iacute: "Í",
+  igrave: "ì",
+  Igrave: "Ì",
+  oacute: "ó",
+  Oacute: "Ó",
+  ocirc: "ô",
+  Ocirc: "Ô",
+  otilde: "õ",
+  Otilde: "Õ",
+  uacute: "ú",
+  Uacute: "Ú",
+  ugrave: "ù",
+  Ugrave: "Ù",
+  yacute: "ý",
+  Yacute: "Ý",
+};
+
+/** Decode entity HTML TỔNG QUÁT: numeric (`&#NNN;`/`&#xHHH;`) qua String.fromCodePoint(), named
+ * qua bảng HTML_NAMED_ENTITIES ở trên - entity lạ không có trong bảng GIỮ NGUYÊN (an toàn, không
+ * đoán mò). Export để các module khác (vd vuiHocQuestionMatcher.js) tái sử dụng, KHÔNG tự duy trì
+ * bản sao riêng (tránh lặp lại đúng bug này ở chỗ khác). */
+export function decodeHtmlEntities(text) {
+  return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body) => {
+    if (body[0] === "#") {
+      const code = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+    }
+    return HTML_NAMED_ENTITIES[body] ?? match;
+  });
+}
+
+export function stripHtml(value) {
   if (typeof value !== "string") return value;
-  return value
-    .replace(/<[^>]*>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .trim();
+  return decodeHtmlEntities(value.replace(/<[^>]*>/g, "")).trim();
 }
 
 /**

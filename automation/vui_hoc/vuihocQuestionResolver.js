@@ -13,8 +13,8 @@ import { getUnitsOfBook } from "../discovery/units.js";
 import { getLessonsOfUnit } from "../discovery/lessons.js";
 import {
   getLessonItemsOfLesson,
-  flattenLessonItems,
-  filterExerciseItems,
+  flattenLessonItemsWithPath,
+  filterExerciseEntries,
 } from "../discovery/lessonItems.js";
 import { getExerciseDetail } from "../discovery/exercises.js";
 import { getExamOfExercise } from "../discovery/exams.js";
@@ -39,7 +39,7 @@ function findByName(list, name, label) {
 
 /**
  * @param {{ bookName: string, unitName: string, lessonName: string, exerciseName: string }} target
- * @returns {Promise<{ examId: string, examName: string, questions: import("../model/questionModel.js").QuestionModel[] }>}
+ * @returns {Promise<{ examId: string, examName: string, questions: import("../model/questionModel.js").QuestionModel[], book: Object, unit: Object, lesson: Object, exercise: Object, groupPath: Array<Object> }>}
  */
 export async function resolveVuiHocExamQuestions({ bookName, unitName, lessonName, exerciseName }) {
   const books = filterSelfLearnBooks(await getBooks());
@@ -52,18 +52,31 @@ export async function resolveVuiHocExamQuestions({ bookName, unitName, lessonNam
   const lesson = findByName(lessons, lessonName, `Lesson "${lessonName}" trong Unit "${getEntityName(unit)}"`);
 
   const topLevelItems = await getLessonItemsOfLesson(lesson);
-  const flatItems = await flattenLessonItems(topLevelItems);
-  const exerciseItems = filterExerciseItems(flatItems);
-  const exercise = findByName(
-    exerciseItems,
-    exerciseName,
-    `Exercise "${exerciseName}" trong Lesson "${getEntityName(lesson)}"`,
-  );
+  // flattenLessonItemsWithPath() (thay vì flattenLessonItems() phẳng cũ) - trả kèm `groupPath` thật
+  // của Exercise (nhóm lồng nhau vd "Trạm khởi hành"/"Thử thách") để caller truyền cho
+  // NavigationEngine.navigateTo({ groups }) - TRƯỚC ĐÂY resolver này không trả groupPath nên MỌI
+  // caller navigate theo tên (runVuiHocScenarioMatrix.mjs, runVuiHocRandomTargetScore.mjs#bài CỤ
+  // THỂ) đều fail thật với Exercise nằm trong nhóm (xác nhận live 2026-11-29: "Element not found:
+  // Text matching regex: \d+ / \d+, Below: Vocabulary" khi thiếu groups cho Exercise "Thử thách"
+  // lồng trong group cùng tên) - ĐÂY LÀ FIX GỐC, additive (chỉ thêm field mới vào return, không đổi
+  // examId/examName/questions) nên không ảnh hưởng caller cũ chỉ destructure 3 field đó.
+  const flatEntries = await flattenLessonItemsWithPath(topLevelItems);
+  const exerciseEntries = filterExerciseEntries(flatEntries);
+  const matchingEntries = exerciseEntries.filter((entry) => namesEqual(getEntityName(entry.item), exerciseName));
+  if (matchingEntries.length === 0) {
+    throw new Error(
+      `Không tìm thấy Exercise "${exerciseName}" trong Lesson "${getEntityName(lesson)}". Các tên hiện có: ` +
+        `${exerciseEntries.map((e) => getEntityName(e.item)).join(", ")}`,
+    );
+  }
+  // Nhiều Exercise cùng tên ở các nhóm khác nhau (hiếm nhưng có thể) - lấy entry ĐẦU, cùng quy ước
+  // findByName() (không fail cứng AMBIGUOUS - hành vi tìm-theo-tên vốn đã chấp nhận rủi ro này).
+  const { item: exercise, groupPath } = matchingEntries[0];
 
   const detail = await getExerciseDetail(exercise);
   const examRef = getExamOfExercise(detail);
   const examData = await parseQuestionsFromExamPageWithRetry(examRef.id);
   const questions = normalizeQuestions(examData);
 
-  return { examId: examRef.id, examName: examData.examName, questions };
+  return { examId: examRef.id, examName: examData.examName, questions, book, unit, lesson, exercise, groupPath };
 }

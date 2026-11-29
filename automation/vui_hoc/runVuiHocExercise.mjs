@@ -3,7 +3,7 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { config } from "../src/config.js";
-import { MaestroBridge } from "../bridge/maestroBridge.js";
+import { MaestroMcpBridge } from "../bridge/maestroMcpBridge.js";
 import { resolveVuiHocExamQuestions } from "./vuihocQuestionResolver.js";
 import { VuiHocExamEngine } from "./vuiHocExamEngine.js";
 import { runVuiHocQuestionPool } from "./vuiHocExamRunner.js";
@@ -60,18 +60,25 @@ async function main() {
   log(`[runVuiHocExercise] Resolved exam "${examName}" (${examId}) - ${questions.length} câu: ${resolveInfo.types.join(", ")}`);
   log(`[runVuiHocExercise] Thời gian resolve CMS: ${resolveQuestionsSeconds.toFixed(2)}s`);
 
-  const bridge = new MaestroBridge({ appId: config.appId, deviceId: config.deviceId || undefined });
-  const engine = new VuiHocExamEngine(bridge);
-
-  const runOutcome = await runVuiHocQuestionPool({
-    bridge,
-    engine,
-    questions,
-    maxAttemptsPerQuestion,
-    deviceId: config.deviceId || undefined,
-    outputDir: OUTPUT_DIR,
-    screenshotPrefix: "vuihoc",
-  });
+  // PERF (xem _scratch_perf_pilot_mcp.mjs - đo thật 435s vs 647-890s của MaestroBridge CLI-per-call):
+  // 1 tiến trình `maestro mcp` DUY NHẤT sống xuyên suốt thay vì spawn/kill CLI riêng cho mỗi lượt.
+  const bridge = new MaestroMcpBridge({ appId: config.appId, deviceId: config.deviceId || undefined });
+  await bridge.start();
+  let runOutcome;
+  try {
+    const engine = new VuiHocExamEngine(bridge);
+    runOutcome = await runVuiHocQuestionPool({
+      bridge,
+      engine,
+      questions,
+      maxAttemptsPerQuestion,
+      deviceId: config.deviceId || undefined,
+      outputDir: OUTPUT_DIR,
+      screenshotPrefix: "vuihoc",
+    });
+  } finally {
+    await bridge.stop();
+  }
 
   const summary = {
     resolveInfo,

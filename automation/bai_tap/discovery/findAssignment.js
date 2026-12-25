@@ -176,10 +176,20 @@ const DEFAULT_SCROLL_TO_TOP_TIMEOUT_MS = 30000;
  * @returns {Promise<{ atTop: true } | { atTop: false, reason: string }>}
  */
 export async function scrollToTop(bridge, { timeout = DEFAULT_SCROLL_TO_TOP_TIMEOUT_MS } = {}) {
-  const result = await bridge.runSteps([
-    { scrollUntilVisible: { element: { text: TOP_ANCHOR_REGEX }, direction: "UP", timeout } },
+  const half = Math.floor(timeout / 2);
+  const up = await bridge.runSteps([
+    { scrollUntilVisible: { element: { text: TOP_ANCHOR_REGEX }, direction: "UP", timeout: half } },
   ]);
-  if (!result.success) return { atTop: false, reason: result.error ?? "scrollUntilVisible(direction=UP) thất bại." };
+  if (up.success) return { atTop: true };
+  // FALLBACK (2026-12-25, bug THẬT xác nhận qua chẩn đoán tay): khi tab vừa mở đúng ở vị trí đỉnh
+  // THẬT (viewport đã ở 0 - card "Tiếp tục" ghim phía trên anchor, không còn gì để lộ ra phía trên),
+  // scrollUntilVisible(direction=UP) KHÔNG BAO GIỜ thấy anchor (nó nằm DƯỚI, cuộn UP là no-op) và
+  // luôn timeout - khác hẳn bug cũ (2026-08-21, kẹt SÂU phía dưới, UP mới đúng). Thử lại chiều DOWN
+  // trước khi kết luận thất bại, bù lại đúng trường hợp này.
+  const down = await bridge.runSteps([
+    { scrollUntilVisible: { element: { text: TOP_ANCHOR_REGEX }, direction: "DOWN", timeout: timeout - half } },
+  ]);
+  if (!down.success) return { atTop: false, reason: down.error ?? up.error ?? "scrollUntilVisible thất bại cả 2 chiều." };
   return { atTop: true };
 }
 

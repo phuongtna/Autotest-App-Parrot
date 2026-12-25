@@ -25,6 +25,7 @@
 
 import { decideAnswerAction } from "../navigation/homeworkExamEngine.js";
 import { detectQuestionType } from "./questionTypeDetector.js";
+import { collectByScrollingIfNeeded } from "../../bridge/scrollUntilVisible.js";
 
 function stripHtmlLite(value) {
   return String(value ?? "").replace(/<[^>]*>/g, " ");
@@ -578,15 +579,36 @@ export function diagnoseCurrentQuestion(tree, expectedPool, { questionIndex, exa
 export async function findMatchingQuestion(bridge, pool, priorTree, questionIndex, examIdContext) {
   const roomExamId = examIdContext?.roomExamId ?? "-";
   const candidateExamId = examIdContext?.candidateExamId ?? "-";
-  const tree = priorTree ?? (await bridge.hierarchy());
+  const initialTree = priorTree ?? (await bridge.hierarchy());
   const logPrefix = `[answer-match] roomExamId=${roomExamId} candidateExamId=${candidateExamId}`;
 
-  const diag = diagnoseCurrentQuestion(tree, pool, { questionIndex, examIdContext });
+  // FIX (2026-12-11, root cause thật room 839437fb-... lớp 3B, "G3-U2-Lesson 1: Listen and choose"):
+  // câu hỏi có 4 đáp án (Linh/Bill/Mary/Nam) nhưng "Nam" nằm NGOÀI khung nhìn (chưa cuộn) -> tree ban
+  // đầu chỉ có 3/4 đáp án -> findFullAnswerSetMatches() loại NHẦM đúng candidate thật (cần đủ 4) ra
+  // khỏi danh sách full-match (visibleCount=3 != answers.length=4), để lại các candidate chỉ cần 3
+  // đáp án trùng tên (khớp giả) -> AMBIGUOUS SAI, không phải nội dung pool trùng lặp thật. Đây là
+  // đúng lỗ hổng Phase A ([[project_ui_visibility_safety_patch]]) chưa từng được vá cho pipeline
+  // answerSetMatcher.js này (khác hẳn homeworkExamEngine.js đã có ensureAllAnswersVisible() riêng,
+  // nhưng hàm đó cần biết TRƯỚC câu hỏi nào đang hiển thị - ở đây ta đang cố XÁC ĐỊNH câu nào, nên
+  // không thể dùng lại y nguyên). SỬA: nếu lần đọc đầu KHÔNG MATCH ngay, cuộn xuống (bounded, dừng
+  // sớm khi hết nội dung mới - plateau) rồi chẩn đoán lại trên tree mới, lặp tới khi MATCH hoặc hết
+  // lượt cuộn. Giữ nguyên chi phí 0 (không cuộn gì) cho câu đã khớp/vừa màn hình ngay từ đầu - đúng
+  // nguyên tắc "no cost khi đã đủ" của collectByScrollingIfNeeded() toàn repo.
+  const { acc: diag } = await collectByScrollingIfNeeded(
+    bridge,
+    initialTree,
+    {
+      collect: (tree) => diagnoseCurrentQuestion(tree, pool, { questionIndex, examIdContext }),
+      isDone: (d) => d.contentMatch === "MATCH",
+      sizeOf: (d) => d.visibleTexts.length,
+    },
+    { maxScrolls: 6 },
+  );
 
   if (diag.contentMatch === "MATCH") {
     console.log(`  [MATCH] UI question ${questionIndex} -> CMS question id=${diag.matchedQuestion.id} | ${diag.diagnosticReason}`);
     console.log(`${logPrefix} fullAnswerSetMatch=true`);
-    return { status: "MATCHED", question: { ...diag.matchedQuestion, _snapshot: { tree, texts: diag.visibleTexts } } };
+    return { status: "MATCHED", question: { ...diag.matchedQuestion, _snapshot: { tree: diag.tree, texts: diag.visibleTexts } } };
   }
 
   if (diag.contentMatch === "AMBIGUOUS" && diag.answerable) {

@@ -268,11 +268,14 @@ async function ensureProfileActive(bridge) {
         ],
       },
     },
-    { extendedWaitUntil: { visible: ".*(Vui học|Bài tập|Báo cáo).*", timeout: 30000 } },
-    { tapOn: { text: "Bài tập" } },
-    { extendedWaitUntil: { visible: { text: ".*(Bài tập về nhà|Bài tập nâng cao|Bạn không có bài tập nào đang chờ|2 tuần gần nhất|1 tháng gần nhất).*" }, timeout: 30000 } },
+    { extendedWaitUntil: { visible: ".*(Vui học|Bài tập|Ôn tập|Báo cáo).*", timeout: 30000 } },
+    // FIX (2026-12-23): app update xoá tab bottom-nav "Bài tập" - Homework/GBT chuyển vào tab "Ôn
+    // tập" (testID tab vẫn là tab_homework, chỉ đổi label hiển thị) - xem
+    // [[project_app_update_bai_tap_tab_removed_20261223]]. homework_screen id không đổi.
+    { tapOn: { text: "Ôn tập" } },
+    { extendedWaitUntil: { visible: { id: "homework_screen" }, timeout: 30000 } },
   ]);
-  if (!login.success) throw new Error(`Không mở được tab "Bài tập": ${login.error}`);
+  if (!login.success) throw new Error(`Không mở được tab "Ôn tập": ${login.error}`);
 
   const treeBefore = await bridge.hierarchy();
   const texts = collectAllTexts(treeBefore);

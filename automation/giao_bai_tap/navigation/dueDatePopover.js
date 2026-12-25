@@ -22,7 +22,11 @@ export async function setDueDateViaPopover(page, trigger, { day, month }) {
     const headerText = await popover.locator("h6").innerText();
     const shownMonth = Number(/Tháng (\d+)/.exec(headerText)?.[1]);
     if (shownMonth === month) break;
-    const chevronClass = shownMonth < month ? "lucide-chevron-right" : "lucide-chevron-left";
+    // shortcut: year wraps around (e.g. due date in Jan while popover shows Dec) are resolved via
+    // forward-distance mod 12, not raw month comparison - due dates here are always in the near
+    // future, so the shorter rotation direction is always the correct one.
+    const forwardSteps = ((month - shownMonth + 12) % 12);
+    const chevronClass = forwardSteps <= 6 ? "lucide-chevron-right" : "lucide-chevron-left";
     await popover.locator(`button:has(svg.${chevronClass})`).click();
   }
 

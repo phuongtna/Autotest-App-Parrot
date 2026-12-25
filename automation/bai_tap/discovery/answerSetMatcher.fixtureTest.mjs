@@ -67,6 +67,13 @@ const staticBridge = (texts) => ({
   async hierarchy() {
     return treeFromTexts(texts);
   },
+  // findMatchingQuestion() giờ cuộn (bounded) trước khi chịu thua AMBIGUOUS/NO_MATCH (xem fix
+  // 2026-12-11, project_ui_visibility_safety_patch Phase A) - fixture này "màn hình tĩnh" (không có
+  // nội dung mới khi cuộn), nên chỉ cần runSteps() thành công, hierarchy() vẫn trả y nguyên texts ->
+  // plateau dừng sau 2 lượt, không đổi kết quả các case AMBIGUOUS/NO_MATCH có sẵn.
+  async runSteps() {
+    return { success: true };
+  },
 });
 
 async function main() {
@@ -526,6 +533,31 @@ async function main() {
     const textsP2 = ['You hear: "Go straight and turn left." What direction should you turn?', ...bank2];
     const rP2 = await findMatchingQuestion(staticBridge(textsP2), pool2, undefined, 1, null);
     report('[P2] chọn đúng p2 ("turn left")', rP2.status === "MATCHED" && rP2.question.id === "p2_d389c28d", JSON.stringify(rP2.status));
+  }
+
+  console.log(
+    '=== [Q] regression THẬT 2026-12-11 (room 839437fb-9517-4d3e-89be-a40a648dda94, lớp 3B, "G3-U2-Lesson 1: Listen and choose") - câu hỏi có 4 đáp án (Linh/Bill/Mary/Nam) nhưng "Nam" nằm NGOÀI khung nhìn ban đầu (chưa cuộn) - trước fix: chỉ 3/4 đáp án đọc được -> answer-set KHÔNG khớp đủ -> AMBIGUOUS/NO_MATCH SAI dù câu trả lời được bình thường nếu cuộn xuống ===',
+  );
+  {
+    const qTrue = q("nam_true", { answers: ["Linh", "Bill", "Mary", "Nam"], correctAnswer: "Nam", question: "What's your name?" });
+    let scrolled = 0;
+    const scrollRevealBridge = {
+      async hierarchy() {
+        const texts = scrolled > 0 ? ["What's your name?", "Linh", "Bill", "Mary", "Nam"] : ["What's your name?", "Linh", "Bill", "Mary"];
+        return treeFromTexts(texts);
+      },
+      async runSteps(steps) {
+        if (steps.some((s) => s && typeof s === "object" && "swipe" in s)) scrolled++;
+        return { success: true };
+      },
+    };
+    const rQ = await findMatchingQuestion(scrollRevealBridge, [qTrue], undefined, 1, null);
+    report(
+      '[Q1] cuộn xuống thấy "Nam" rồi mới MATCH đúng (trước fix: đứng yên ở tree 3/4 đáp án, không bao giờ MATCH)',
+      rQ.status === "MATCHED" && rQ.question.id === "nam_true",
+      JSON.stringify(rQ.status),
+    );
+    report("[Q2] đã thử cuộn ít nhất 1 lần trước khi MATCH (xác nhận fix THẬT SỰ chạy, không phải tree ban đầu tình cờ đủ)", scrolled >= 1, `scrolled=${scrolled}`);
   }
 
   console.log(`\n${passes} passed, ${failures} failed.`);

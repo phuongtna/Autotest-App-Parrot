@@ -205,5 +205,61 @@ console.log('\n=== [4] Regression đúng card thật "G3-U2-Lesson 2: Read and t
   report(`findAssignment() cũng tìm thấy đúng card thật (không nhầm sang "G3-U1...")`, found.status === "FOUND" && found.card?.title === REAL_TITLE, `status=${found.status}`);
 }
 
+console.log('\n=== [F] Section header MỚI sau app update (2026-12-25, SEEN DISTINCT:0 thật đã xác nhận) ===');
+{
+  // Texts THẬT đọc trực tiếp từ thiết bị (profile Hoàng Kim Ngân, tab "Ôn tập", 2026-12-25): header
+  // "Bài tập về nhà" cũ không còn tồn tại - đổi thành "Ôn tập cơ bản", VÀ mỗi card completed giờ có
+  // thêm cặp node "Điểm"/"<N>" (badge điểm to) đứng NGAY TRƯỚC title (tách rời, không phải 1 chuỗi
+  // "Điểm N" như badge nhỏ cũ) - trước fix này, "Ôn tập cơ bản" không khớp SECTION_HEADERS cũ nên
+  // sectionSeen không bao giờ true -> 0 card nào được parse, bất kể cuộn bao nhiêu (đúng triệu chứng
+  // "findAssignment() SCROLL:4, SEEN DISTINCT:0" dù card hiển thị rõ trên màn).
+  const REAL_TITLE = 'Choose the correct answer with "I like..." and "Pass me the..., please."';
+  const texts = [
+    "2 tuần gần nhất",
+    "Ôn tập",
+    "20 / 25",
+    "Ôn tập cơ bản",
+    "Điểm",
+    "7",
+    REAL_TITLE,
+    "7 / 10",
+    "Điểm 7",
+    "Xem bài đã làm",
+    "Làm lại",
+  ];
+  const r1 = parseHomeworkCardsFromTexts(texts);
+  report(
+    "parseHomeworkCardsFromTexts nhận diện section mới + không lẫn cặp Điểm/N tách rời vào title",
+    r1.cards.length === 1 && r1.cards[0].title === REAL_TITLE && r1.cards[0].cta === "Làm lại",
+    JSON.stringify(r1.cards),
+  );
+  const r2 = parseHomeworkCardsWithDetail(nodesFromTexts(texts));
+  report(
+    "parseHomeworkCardsWithDetail: card đúng title/progress/score, dueDate=null",
+    r2.cards.length === 1 &&
+      r2.cards[0].title === REAL_TITLE &&
+      r2.cards[0].progress === "7 / 10" &&
+      r2.cards[0].score === "Điểm 7" &&
+      r2.cards[0].dueDate === null &&
+      r2.cards[0].cta === "Làm lại",
+    JSON.stringify(r2.cards),
+  );
+
+  const tree = {
+    attributes: { scrollable: "true" },
+    children: nodesFromTexts(texts).map((n) => ({ attributes: { text: n.text, bounds: `[${n.bounds.x1},${n.bounds.y1}][${n.bounds.x2},${n.bounds.y2}]` }, children: [] })),
+  };
+  const staticBridge = {
+    async hierarchy() {
+      return tree;
+    },
+    async runSteps() {
+      return { success: true };
+    },
+  };
+  const found = await findAssignment(staticBridge, { title: REAL_TITLE }, { maxScrolls: 1 });
+  report(`findAssignment() tìm thấy card dưới section mới (trước fix: NOT_FOUND/SEEN DISTINCT:0)`, found.status === "FOUND" && found.card?.title === REAL_TITLE, `status=${found.status}`);
+}
+
 console.log(`\n=== KẾT QUẢ: ${failures === 0 ? "PASS" : "FAIL"} (${passes} pass / ${failures} fail) ===`);
 process.exit(failures === 0 ? 0 : 1);

@@ -57,7 +57,14 @@
  * `collectTextNodesInsideScrollableList()` dưới đây.
  */
 
-const SECTION_HEADERS = ["Bài tập về nhà", "Bài tập nâng cao"];
+// FIX (2026-12-25, root cause THẬT xác nhận qua chẩn đoán trực tiếp trên thiết bị - findAssignment()
+// báo "SEEN DISTINCT: 0" dù card hiển thị rõ ràng trên màn): app update đổi hẳn nhãn section header
+// ("Bài tập về nhà"->"Ôn tập cơ bản", "Bài tập nâng cao"->"★ Ôn tập nâng cao", cùng đợt đổi tab "Bài
+// tập"->"Ôn tập" - xem [[project_app_update_bai_tap_tab_removed_20261223]]) - 2 nhãn CŨ không còn
+// xuất hiện trên UI nữa nên `sectionSeen` không bao giờ thành true, mọi anchor sau đó bị bỏ qua VĨNH
+// VIỄN bất kể cuộn bao nhiêu lần (không phải lỗi cuộn/scroll). Giữ cả nhãn cũ (phòng màn/version cũ
+// còn sót) + thêm nhãn mới - KHÔNG đổi logic nhận diện nào khác.
+const SECTION_HEADERS = ["Bài tập về nhà", "Bài tập nâng cao", "Ôn tập cơ bản", "★ Ôn tập nâng cao"];
 const CTA_TEXTS = ["Làm bài", "Tiếp tục", "Làm lại", "Chinh phục"];
 const PROGRESS_PATTERN = /^\d+\s*\/\s*\d+$/;
 // Card "Bài tập nâng cao" chưa làm KHÔNG có dòng "N / M" (chỉ "Bài tập về nhà" mới có) - xác nhận

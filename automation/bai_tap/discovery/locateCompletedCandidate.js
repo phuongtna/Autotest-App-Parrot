@@ -27,7 +27,10 @@ import { openExerciseViaGiaoBaiNotification } from "../../thong_bao/notification
 
 const COMPLETED_CTA = "Làm lại";
 const VIEW_LINK_TEXT = "Xem bài đã làm";
-const ADVANCED_SECTION_HEADER = "Bài tập nâng cao";
+// FIX (2026-12-25) - cùng root cause/cùng nhãn mới với SECTION_HEADERS (homeworkUiList.js): nhãn cũ
+// "Bài tập nâng cao" đã đổi thành "★ Ôn tập nâng cao" sau app update - giữ cả 2 để không gãy nếu màn
+// cũ còn sót nhãn cũ.
+const ADVANCED_SECTION_HEADERS = ["Bài tập nâng cao", "★ Ôn tập nâng cao"];
 const PROGRESS_PATTERN = /^\d+\s*\/\s*\d+$/;
 const DUE_DATE_PATTERN = /^Hạn nộp \d{2}\/\d{2}(\s*\(QUÁ HẠN\))?$/;
 const SCORE_PATTERN = /^Điểm\s*[0-9.,]+.*$/;
@@ -145,7 +148,7 @@ export async function collectDistinctCompletedCandidates(
     const tree = hierarchyT.result;
     const parseStart = now();
     const nodes = collectNodesWithBoundsInsideScrollableList(tree, []);
-    const advancedIdx = nodes.findIndex((n) => n.text === ADVANCED_SECTION_HEADER);
+    const advancedIdx = nodes.findIndex((n) => ADVANCED_SECTION_HEADERS.includes(n.text));
     if (advancedIdx !== -1) enteredAdvanced = true;
     const relevantNodes = advancedIdx === -1 ? nodes : nodes.slice(0, advancedIdx);
     const parseDurationMs = now() - parseStart;
@@ -315,7 +318,7 @@ export async function locateSpecificCompletedCandidate(bridge, title, { maxScrol
     target,
     collectNodes: collectNodesWithBoundsInsideScrollableList,
     parseVisibleCards: (nodes, parserState) => {
-      if (nodes.some((n) => n.text === ADVANCED_SECTION_HEADER)) enteredAdvanced = true;
+      if (nodes.some((n) => ADVANCED_SECTION_HEADERS.includes(n.text))) enteredAdvanced = true;
       const parsed = findCompletedCardsWithCtaBounds(nodes, { sectionSeen: parserState.sectionSeen });
       return { cards: parsed.results, parserState: { sectionSeen: parsed.sectionSeen } };
     },

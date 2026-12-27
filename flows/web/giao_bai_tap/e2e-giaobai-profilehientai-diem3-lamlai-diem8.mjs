@@ -306,9 +306,15 @@ function refreshExamSessionFromEnvCookie() {
 
 /** ===================== PROFILE (KHÔNG switch - đúng ngữ nghĩa "profile hiện tại") ===================== */
 async function verifyActiveProfileNoSwitch(bridge) {
+  // FIX (2026-12-27, xác nhận thật qua hierarchy dump live): tab "Bài tập" ở đáy màn hình đã đổi
+  // nhãn thành "Ôn tập" trên build app hiện tại (content-desc "Ôn tập, 7" - "7" là badge số bài chờ
+  // làm) - cùng tab/chức năng, chỉ đổi tên hiển thị (đã verify: tap "Ôn tập" mở đúng danh sách bài
+  // tập, card vừa giao hiện ra với CTA "Làm bài", anchor "2 tuần gần nhất" vẫn y hệt). Chấp nhận CẢ
+  // 2 nhãn (regex alternation) thay vì đổi hẳn sang "Ôn tập" - để không gãy lại nếu nhãn cũ còn xuất
+  // hiện ở build khác.
   const login = await bridge.runSteps([
     { launchApp: { permissions: { all: "allow" } } },
-    { extendedWaitUntil: { visible: { text: ".*(Đăng nhập|Vui học|Bài tập|Báo cáo).*" }, timeout: 30000 } },
+    { extendedWaitUntil: { visible: { text: ".*(Đăng nhập|Vui học|Bài tập|Ôn tập|Báo cáo).*" }, timeout: 30000 } },
     {
       runFlow: {
         when: { visible: ".*(Chào mừng bạn đến với ParrotEdu!|Nhập số điện thoại).*" },
@@ -322,15 +328,15 @@ async function verifyActiveProfileNoSwitch(bridge) {
           { inputText: OTP },
           "hideKeyboard",
           { runFlow: { when: { visible: ".*(Xác nhận).*" }, commands: [{ tapOn: { text: ".*(Xác nhận).*" } }] } },
-          { extendedWaitUntil: { visible: { text: ".*(Vui học|Bài tập|Báo cáo).*" }, timeout: 60000 } },
+          { extendedWaitUntil: { visible: { text: ".*(Vui học|Bài tập|Ôn tập|Báo cáo).*" }, timeout: 60000 } },
         ],
       },
     },
-    { extendedWaitUntil: { visible: ".*(Vui học|Bài tập|Báo cáo).*", timeout: 30000 } },
-    { tapOn: { text: "Bài tập" } },
-    { extendedWaitUntil: { visible: { text: ".*(Bài tập về nhà|Bài tập nâng cao|Bạn không có bài tập nào đang chờ|2 tuần gần nhất|1 tháng gần nhất).*" }, timeout: 30000 } },
+    { extendedWaitUntil: { visible: ".*(Vui học|Bài tập|Ôn tập|Báo cáo).*", timeout: 30000 } },
+    { tapOn: { text: ".*(Bài tập|Ôn tập).*" } },
+    { extendedWaitUntil: { visible: { text: ".*(Bài tập về nhà|Bài tập nâng cao|Ôn tập cơ bản|Ôn tập nâng cao|Bạn không có bài tập nào đang chờ|2 tuần gần nhất|1 tháng gần nhất).*" }, timeout: 30000 } },
   ]);
-  if (!login.success) throw new Error(`Không mở được tab "Bài tập": ${login.error}`);
+  if (!login.success) throw new Error(`Không mở được tab "Bài tập"/"Ôn tập": ${login.error}`);
 
   const tree = await bridge.hierarchy();
   function collectAllTexts(node, acc = []) {
@@ -593,8 +599,11 @@ async function main() {
     // [2] bên trên) thay vì locateSpecificCompletedCandidate() - hàm đó vốn thiết kế dùng CHUNG cho cả
     // "mở mới" lẫn "tìm lại để resume" (xem docblock tại nguồn), qua findAssignment() CANONICAL +
     // content-fingerprint, không phải cơ chế cuộn riêng dễ lạc màn của file này.
+    // FIX (2026-12-27): KHÔNG truyền dueDateDM ở đây. Card đã hoàn thành hiển thị "Điểm <x>" thay vì
+    // "Hạn nộp <ngày>" nên findAssignment()'s matchesTarget() có card.dueDate=null - truyền dueDateDM
+    // khiến so khớp luôn fail (NOT_FOUND/PROGRESS_STALLED) dù card đang hiển thị ngay trên màn hình.
     log(`[4] Tìm lại card "${picked.itemName}" (cta="Làm lại") qua locateOpenAndVerifyAssignment()...`);
-    const relocated = await locateOpenAndVerifyAssignment(bridge, { title: picked.itemName, dueDateDM, cta: COMPLETED_CTA, questions: QUESTIONS });
+    const relocated = await locateOpenAndVerifyAssignment(bridge, { title: picked.itemName, cta: COMPLETED_CTA, questions: QUESTIONS });
     if (!relocated.ok) {
       return finish({
         status: "FAIL",
